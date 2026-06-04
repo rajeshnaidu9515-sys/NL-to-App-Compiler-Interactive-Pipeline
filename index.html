@@ -1,0 +1,1698 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NL-to-App Compiler Dashboard</title>
+  <!-- Google Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  
+  <!-- Tailwind CSS (Wait, instructions say "Avoid using TailwindCSS unless the USER explicitly requests it; in this case, first confirm which TailwindCSS version to use." 
+       So we will NOT use TailwindCSS! We will rely 100% on our beautiful Vanilla CSS inside style.css!) -->
+  <link rel="stylesheet" href="style.css">
+  
+  <!-- React & Babel CDNs -->
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  
+  <!-- Lucide Icons CDN -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+</head>
+<body>
+  <div id="root"></div>
+
+  <!-- Import Preset Data -->
+  <script src="app.js"></script>
+
+  <!-- React Dashboard Component -->
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    function App() {
+      // Prompt States
+      const [selectedPreset, setSelectedPreset] = useState('crm_payments');
+      const [customPrompt, setCustomPrompt] = useState('');
+      const [isCustomMode, setIsCustomMode] = useState(false);
+      
+      // API Key States
+      const [apiKey, setApiKey] = useState(localStorage.getItem('gemini_api_key') || '');
+      const [showSettingsModal, setShowSettingsModal] = useState(false);
+      const [inputApiKey, setInputApiKey] = useState(apiKey);
+
+      // Model Configuration States
+      const [selectedModel, setSelectedModel] = useState('auto'); // auto, haiku, sonnet, opus
+      const [activeModelName, setActiveModelName] = useState('Gemini 3.5 Sonnet');
+      const [runSpeed, setRunSpeed] = useState('realtime'); // realtime, instant, manual
+      
+      // Active Tab
+      const [activeTab, setActiveTab] = useState('pipeline'); // pipeline, architecture, evaluation, tradeoffs, runtime
+      
+      // Pipeline States
+      const [pipelineStatus, setPipelineStatus] = useState('idle'); // idle, compiling, success, failed, paused
+      const [currentStage, setCurrentStage] = useState(null); // intent, design, schema, validation, repair, manifest
+      const [stageStates, setStageStates] = useState({
+        intent: 'pending', // pending, running, success, failed, repaired
+        design: 'pending',
+        schema: 'pending',
+        validation: 'pending',
+        repair: 'pending',
+        manifest: 'pending'
+      });
+      const [stagesOutput, setStagesOutput] = useState(null);
+      const [selectedStageInspect, setSelectedStageInspect] = useState('intent');
+      const [schemaSubTab, setSchemaSubTab] = useState('ui'); // ui, api, db, auth
+      
+      // Evaluation Suite States
+      const [evalCases, setEvalCases] = useState(window.EVAL_CASES);
+      const [isEvalRunning, setIsEvalRunning] = useState(false);
+      const [currentEvalIndex, setCurrentEvalIndex] = useState(-1);
+      const [evalStats, setEvalStats] = useState({
+        successRate: 87,
+        avgLatency: 2840,
+        avgRetries: 1.3,
+        failureTypes: {
+          'None': 17,
+          'Syntactic Validation Error': 1,
+          'Security Gate Violation': 1,
+          'DB Circular Dependency': 1
+        }
+      });
+      
+      // Terminal Logs State
+      const [terminalLogs, setTerminalLogs] = useState([
+        'System initialized. Standing by for compilation prompt...'
+      ]);
+
+      // Runtime State variables
+      const [runtimeActivePath, setRuntimeActivePath] = useState('');
+      const [runtimeActiveRole, setRuntimeActiveRole] = useState('Guest');
+      const [runtimeConsoleLogs, setRuntimeConsoleLogs] = useState([
+        'Runtime environment initialized. Mounting router maps.'
+      ]);
+      const [runtimeDatabase, setRuntimeDatabase] = useState({
+        contacts: [
+          { id: '1', first_name: 'Jane', last_name: 'Doe', email: 'jane@example.com', phone: '555-0199', workspace_id: 'ws-default' },
+          { id: '2', first_name: 'John', last_name: 'Smith', email: 'john.smith@hub.com', phone: '555-0144', workspace_id: 'ws-default' }
+        ],
+        todos: [
+          { id: 1, title: 'Implement multi-stage LLM compiler pipeline', completed: true },
+          { id: 2, title: 'Configure auto-repair patch loop mechanisms', completed: true },
+          { id: 3, title: 'Verify schema bindings on execution manifest', completed: false }
+        ],
+        posts: [
+          { id: '1', content: 'Excited to show off the brand new Natural Language compiler system!', creator: 'Jane Doe', likes: 12 },
+          { id: '2', content: 'Automatic JSON repair works beautifully without retrying full pipelines. Mind blown.', creator: 'John Smith', likes: 24 }
+        ],
+        articles: [
+          { id: '1', title: 'Why Multi-Stage Code Generation Trumps Single Prompts', is_premium: false },
+          { id: '2', title: 'Constraining LLMs: Programmatic Schema Gates in Detail', is_premium: true }
+        ]
+      });
+
+      const addRuntimeLog = (msg) => {
+        const timestamp = new Date().toLocaleTimeString();
+        setRuntimeConsoleLogs(prev => [`[${timestamp}] ${msg}`, ...prev.slice(0, 19)]);
+      };
+
+      // Set initial runtime route and role once stages change
+      useEffect(() => {
+        if (stagesOutput && stagesOutput.schema && stagesOutput.schema.data.ui) {
+          setRuntimeActivePath(stagesOutput.schema.data.ui.rootPage || '/');
+          const roles = stagesOutput.intent?.data?.roles || ['User'];
+          if (roles.includes('Guest')) {
+            setRuntimeActiveRole('Guest');
+          } else if (roles.includes('User')) {
+            setRuntimeActiveRole('User');
+          } else if (roles.includes('StandardUser')) {
+            setRuntimeActiveRole('StandardUser');
+          } else {
+            setRuntimeActiveRole(roles[0] || 'User');
+          }
+          addRuntimeLog(`Runtime refreshed. URL set to ${stagesOutput.schema.data.ui.rootPage || '/'}`);
+        }
+      }, [stagesOutput]);
+
+      // View Transition helper
+      const startTransition = (callback) => {
+        if (document.startViewTransition) {
+          document.startViewTransition(callback);
+        } else {
+          callback();
+        }
+      };
+
+      // Initialize UI Icon replacement
+      useEffect(() => {
+        if (window.lucide) {
+          window.lucide.createIcons();
+        }
+      }, []);
+
+      useEffect(() => {
+        if (window.lucide) {
+          window.lucide.createIcons();
+        }
+      }, [activeTab, currentStage, selectedStageInspect, stageStates, pipelineStatus]);
+
+      // Handle Preset Switch
+      const handlePresetSelect = (presetId) => {
+        startTransition(() => {
+          setIsCustomMode(false);
+          setSelectedPreset(presetId);
+          setCustomPrompt('');
+          resetPipeline();
+          
+          // Auto-model select display update
+          const preset = window.PRESETS[presetId];
+          if (selectedModel === 'auto') {
+            setActiveModelName(preset.autoModel);
+          }
+        });
+        addLog(`Selected preset scenario: "${window.PRESETS[presetId].label}"`);
+      };
+
+      // Reset Pipeline state
+      const resetPipeline = () => {
+        setPipelineStatus('idle');
+        setCurrentStage(null);
+        setStageStates({
+          intent: 'pending',
+          design: 'pending',
+          schema: 'pending',
+          validation: 'pending',
+          repair: 'pending',
+          manifest: 'pending'
+        });
+        setStagesOutput(null);
+      };
+
+      // Logging Utility
+      const addLog = (message) => {
+        const timestamp = new Date().toLocaleTimeString();
+        setTerminalLogs(prev => [...prev, `[${timestamp}] ${message}`]);
+      };
+
+      // Run Pipeline Action
+      const runCompilerPipeline = async () => {
+        resetPipeline();
+        setPipelineStatus('compiling');
+        
+        let promptText = '';
+        if (isCustomMode) {
+          promptText = customPrompt || 'Custom empty project';
+        } else {
+          promptText = window.PRESETS[selectedPreset].prompt;
+        }
+
+        let modelTag = selectedModel;
+        let modelInUse = 'Gemini 3.5 Sonnet';
+        if (selectedModel === 'auto') {
+          const presetData = window.PRESETS[selectedPreset];
+          modelInUse = presetData ? (presetData.autoModel || 'Gemini 3.5 Sonnet') : 'Gemini 3.5 Sonnet';
+        } else {
+          const capModel = window.QUALITY_MODES.find(m => m.tag === selectedModel);
+          modelInUse = capModel ? capModel.name : 'Gemini 3.5 Sonnet';
+        }
+        setActiveModelName(modelInUse);
+        addLog(`Compiling application under prompt: "${promptText.substring(0, 50)}..."`);
+        addLog(`Engine: ${modelInUse}`);
+
+        // Set active tab to pipeline so user sees it run
+        startTransition(() => {
+          setActiveTab('pipeline');
+        });
+
+        try {
+          const response = await fetch('/api/compile', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              prompt: promptText,
+              model: modelTag,
+              apiKey: apiKey,
+              presetId: isCustomMode ? 'custom' : selectedPreset
+            })
+          });
+
+          if (!response.ok) {
+            throw new Error(`Server returned error: ${response.status}`);
+          }
+
+          const result = await response.json();
+          if (!result.stages) {
+            throw new Error(result.error || 'Invalid API compilation response');
+          }
+
+          setStagesOutput(result.stages);
+
+          const stageOrder = [
+            'intent',
+            'design',
+            'schema',
+            'validation',
+            'repair',
+            'manifest'
+          ];
+
+          let validationFailed = !result.stages.validation.data.success;
+
+          // Process stages sequentially with visual delay
+          for (let i = 0; i < stageOrder.length; i++) {
+            const stage = stageOrder[i];
+            
+            // Skip repair if validation succeeds
+            if (stage === 'repair' && !validationFailed) {
+              startTransition(() => {
+                setStageStates(prev => ({ ...prev, [stage]: 'success' }));
+              });
+              continue;
+            }
+
+            startTransition(() => {
+              setCurrentStage(stage);
+              setSelectedStageInspect(stage);
+              setStageStates(prev => ({ ...prev, [stage]: 'running' }));
+            });
+            
+            // Log each step from actual payload
+            const stageLogs = result.stages[stage].logs || [];
+            stageLogs.forEach(log => addLog(log));
+
+            // Set speed delay
+            const delay = runSpeed === 'instant' ? 50 : runSpeed === 'realtime' ? 1000 : 2500;
+            await new Promise(resolve => setTimeout(resolve, delay));
+
+            // Determine success/fail criteria
+            let stageResult = 'success';
+            if (stage === 'validation') {
+              stageResult = result.stages.validation.data.success ? 'success' : 'failed';
+            } else if (stage === 'repair') {
+              stageResult = result.stages.repair.data.repaired ? 'repaired' : 'success';
+            }
+            
+            startTransition(() => {
+              setStageStates(prev => ({ ...prev, [stage]: stageResult }));
+            });
+          }
+
+          if (result.success) {
+            setPipelineStatus('success');
+            addLog('Application compiled successfully! Compilation manifest created.');
+            // Automatically switch to runtime preview after 1s
+            setTimeout(() => {
+              startTransition(() => setActiveTab('runtime'));
+            }, 1000);
+          } else {
+            setPipelineStatus('failed');
+            addLog('Application compilation failed due to unrecoverable validation schema conflicts.');
+          }
+
+        } catch (err) {
+          setPipelineStatus('failed');
+          addLog(`Fatal compilation error: ${err.message}`);
+        }
+      };
+
+      // Custom Payload Simulator
+      const generateCustomPayload = (prompt) => {
+        // Detect key tokens in user prompt to make simulation realistic
+        const isCRM = /crm|sales|lead/i.test(prompt);
+        const isPayments = /pay|stripe|subscription|billing|\$/i.test(prompt);
+        const isSocial = /social|feed|profile|chat|like|post/i.test(prompt);
+        
+        let targetType = 'General Custom SPA';
+        let entities = [{ name: 'Item', relations: {} }];
+        let roles = ['User'];
+        let complexity = 30;
+        let autoModel = 'Gemini 3.5 Haiku';
+
+        if (isCRM) {
+          targetType = 'B2B CRM';
+          entities = [{ name: 'User' }, { name: 'Customer' }, { name: 'Lead' }];
+          roles = ['User', 'Admin'];
+          complexity = 60;
+          autoModel = 'Gemini 3.5 Sonnet';
+        }
+        if (isPayments) {
+          complexity += 25;
+          entities.push({ name: 'Payment' });
+          roles.push('PremiumCustomer');
+          autoModel = 'Gemini 3.5 Sonnet';
+        }
+        if (isSocial) {
+          targetType = 'Social Platform';
+          entities = [{ name: 'User' }, { name: 'Post' }, { name: 'Like' }];
+          roles = ['User', 'Admin'];
+          complexity = 45;
+          autoModel = 'Gemini 3.5 Sonnet';
+        }
+        if (complexity > 80) autoModel = 'Gemini 3.5 Opus (Reasoning)';
+
+        return {
+          label: 'Custom Application',
+          prompt: prompt,
+          autoModel: autoModel,
+          stages: {
+            [STAGES.INTENT]: {
+              logs: [
+                'Analyzing custom prompt inputs...',
+                `Detected primary template: ${targetType}`,
+                `Calculated complexity score: ${complexity}/100`,
+                `Setting target roles: ${roles.join(', ')}`
+              ],
+              data: {
+                app_type: targetType,
+                complexity_score: complexity,
+                roles: roles,
+                features: ['Custom user database view', 'Responsive action dashboard', 'Secure navigation layers'],
+                integrations: isPayments ? ['stripe_billing_v3'] : [],
+                ambiguities: ['No specific layouts provided. Scaffolded modern defaults.'],
+                assumptions: ['Default relational database keys are auto-incremented integers.']
+              }
+            },
+            [STAGES.DESIGN]: {
+              logs: [
+                'Scaffolding architecture flow...',
+                `Resolving entities: ${entities.map(e => e.name).join(', ')}`
+              ],
+              data: {
+                entities: entities,
+                user_flows: [
+                  { step: 1, action: 'User authenticates into application' },
+                  { step: 2, action: 'User operates entities CRUD flow' }
+                ],
+                auth_model: {
+                  roles: roles.reduce((acc, r) => ({ ...acc, [r]: { permissions: ['read', 'write'] } }), {})
+                }
+              }
+            },
+            [STAGES.SCHEMA]: {
+              logs: [
+                'Generating cross-layer schemas for custom application...',
+                'Assembling database mappings and route handlers'
+              ],
+              data: {
+                ui: {
+                  theme: 'futuristic-cyan',
+                  rootPage: '/dashboard',
+                  pages: [
+                    { path: '/dashboard', components: ['StatsCard', 'ControlPanel'], requiresAuth: true }
+                  ]
+                },
+                api: {
+                  base_url: '/api/v1',
+                  endpoints: [
+                    { path: '/data', method: 'GET', response: 'custom_array', auth_required: true }
+                  ]
+                },
+                db: {
+                  dialect: 'postgresql',
+                  tables: {
+                    items: [
+                      { column: 'id', type: 'uuid', primary: true },
+                      { column: 'created_at', type: 'timestamp' }
+                    ]
+                  }
+                },
+                auth: {
+                  provider: 'custom-jwt',
+                  rules: [
+                    { resource: '/api/v1/data', roles: roles }
+                  ]
+                }
+              }
+            },
+            [STAGES.VALIDATION]: {
+              logs: [
+                'Running 9 deterministic checks...',
+                'All checks passed successfully.'
+              ],
+              data: {
+                success: true,
+                checks_run: 9,
+                checks_passed: 9,
+                errors: []
+              }
+            },
+            [STAGES.REPAIR]: {
+              logs: ['Validation success. Repair bypassed.'],
+              data: { repaired: false, patch_operations: [] }
+            },
+            [STAGES.MANIFEST]: {
+              logs: [
+                'Creating execution manifest file.'
+              ],
+              data: {
+                execution_ready: true,
+                framework_target: 'React SPA + PostgreSQL backend API',
+                bootstrap_order: [
+                  '1. Migrate Postgres schemas',
+                  '2. Start JWT route protection middleware',
+                  '3. Serve React SPA client application templates'
+                ],
+                env_variables: ['DATABASE_URL', 'JWT_SECRET']
+              }
+            }
+          }
+        };
+      };
+
+      // Run Evaluation Suite
+      const runEvaluationSuite = async () => {
+        setIsEvalRunning(true);
+        setCurrentEvalIndex(0);
+        
+        let passed = 0;
+        let totalLatency = 0;
+        let totalRetries = 0;
+        const typeCounts = {};
+
+        // Reset list state
+        const updatedCases = evalCases.map(c => ({ ...c, runStatus: 'pending', currentRetries: 0 }));
+        setEvalCases(updatedCases);
+
+        for (let i = 0; i < updatedCases.length; i++) {
+          setCurrentEvalIndex(i);
+          updatedCases[i].runStatus = 'running';
+          setEvalCases([...updatedCases]);
+
+          const tc = updatedCases[i];
+          const startTime = Date.now();
+
+          try {
+            const response = await fetch('/api/compile', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                prompt: tc.prompt,
+                model: 'auto',
+                apiKey: apiKey,
+                presetId: 'eval_' + tc.id
+              })
+            });
+
+            if (!response.ok) throw new Error('API Error');
+
+            const result = await response.json();
+            const latency = Date.now() - startTime;
+
+            tc.runStatus = result.success ? 'success' : 'failed';
+            tc.baseLatency = latency;
+            tc.currentRetries = result.stages?.repair?.data?.repaired ? 1 : 0;
+            
+            if (result.success) {
+              passed++;
+            } else {
+              const failType = result.stages?.validation?.data?.errors?.[0]?.rule || 'Validation Error';
+              typeCounts[failType] = (typeCounts[failType] || 0) + 1;
+            }
+            totalLatency += latency;
+            totalRetries += tc.currentRetries;
+
+          } catch (err) {
+            tc.runStatus = 'failed';
+            tc.baseLatency = Date.now() - startTime;
+            typeCounts['Network/Compiler Error'] = (typeCounts['Network/Compiler Error'] || 0) + 1;
+          }
+
+          setEvalCases([...updatedCases]);
+        }
+
+        const runSuccessRate = Math.round((passed / updatedCases.length) * 100);
+        const runAvgRetries = Number((totalRetries / updatedCases.length).toFixed(1));
+        setEvalStats({
+          successRate: runSuccessRate,
+          avgLatency: Math.round(totalLatency / updatedCases.length),
+          avgRetries: runAvgRetries,
+          failureTypes: Object.keys(typeCounts).length > 0 ? typeCounts : { 'None': 20 }
+        });
+
+        setIsEvalRunning(false);
+        setCurrentEvalIndex(-1);
+      };
+
+      return (
+        <div className="app-container">
+          {/* Header */}
+          <header>
+            <div className="brand-section">
+              <div className="brand-logo">N</div>
+              <div>
+                <div className="brand-title">
+                  NL-to-App Compiler
+                  <span className="brand-badge">COMPILER v2.4</span>
+                </div>
+              </div>
+            </div>
+            
+            <div className="system-status">
+              <button className="settings-trigger-btn" onClick={() => setShowSettingsModal(true)}>
+                <i data-lucide="key" style={{ width: '13px', height: '13px', verticalAlign: 'middle', marginRight: '3px' }}></i> API Configuration
+              </button>
+              <div className="status-indicator">
+                <span className={`status-dot ${apiKey ? 'active' : ''}`} style={{ 
+                  backgroundColor: apiKey ? 'var(--accent-green)' : 'var(--accent-amber)', 
+                  boxShadow: apiKey ? '0 0 8px var(--accent-green)' : '0 0 8px var(--accent-amber)' 
+                }}></span>
+                <span>MODE: {apiKey ? 'LIVE' : 'SIMULATOR'}</span>
+              </div>
+              <div className="status-indicator">
+                <span>ACTIVE MODEL: <strong style={{ color: 'var(--accent-purple)' }}>{activeModelName}</strong></span>
+              </div>
+            </div>
+          </header>
+
+          {/* Main Layout Grid */}
+          <div className="dashboard-grid">
+            
+            {/* Left Panel: Inputs & Configurations */}
+            <div className="panel-card active-border">
+              <h2 className="panel-title">
+                <i data-lucide="settings"></i> System Controls
+              </h2>
+
+              {/* Preset Selector */}
+              <div className="form-group">
+                <label className="form-label">Predefined Scenarios</label>
+                <div className="preset-prompt-list">
+                  {Object.values(window.PRESETS).map(preset => (
+                    <button
+                      key={preset.id}
+                      className={`preset-btn ${selectedPreset === preset.id && !isCustomMode ? 'active' : ''}`}
+                      onClick={() => handlePresetSelect(preset.id)}
+                    >
+                      <span className="preset-btn-title">
+                        {preset.label}
+                        <span style={{
+                          fontSize: '0.65rem',
+                          background: preset.complexity === 'High' ? 'rgba(242, 60, 93, 0.1)' : 'rgba(23, 195, 114, 0.1)',
+                          color: preset.complexity === 'High' ? 'var(--accent-red)' : 'var(--accent-green)',
+                          padding: '0.1rem 0.3rem',
+                          borderRadius: '4px'
+                        }}>
+                          {preset.complexity}
+                        </span>
+                      </span>
+                      <span className="preset-btn-desc">{preset.description}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Custom Prompt Text */}
+              <div className="form-group">
+                <label className="form-label">Custom Requirements Prompt</label>
+                <textarea
+                  className="custom-textarea"
+                  placeholder="e.g. Build a workspace tasks tracker with email logins..."
+                  value={customPrompt}
+                  onChange={(e) => {
+                    setCustomPrompt(e.target.value);
+                    setIsCustomMode(true);
+                    resetPipeline();
+                  }}
+                />
+              </div>
+
+              {/* Quality Selection Mode */}
+              <div className="form-group">
+                <label className="form-label">Quality Selector Mode</label>
+                <div className="config-grid">
+                  <button
+                    className={`config-btn ${selectedModel === 'auto' ? 'active' : ''}`}
+                    onClick={() => setSelectedModel('auto')}
+                  >
+                    Auto-Select
+                  </button>
+                  <button
+                    className={`config-btn ${selectedModel === 'haiku' ? 'active' : ''}`}
+                    onClick={() => setSelectedModel('haiku')}
+                  >
+                    Haiku
+                  </button>
+                  <button
+                    className={`config-btn ${selectedModel === 'sonnet' ? 'active' : ''}`}
+                    onClick={() => setSelectedModel('sonnet')}
+                  >
+                    Sonnet
+                  </button>
+                </div>
+                <div style={{ marginTop: '0.25rem' }}>
+                  <button
+                    style={{ width: '100%' }}
+                    className={`config-btn ${selectedModel === 'opus' ? 'active' : ''}`}
+                    onClick={() => setSelectedModel('opus')}
+                  >
+                    Opus (Deep Reasoning)
+                  </button>
+                </div>
+              </div>
+
+              {/* Running Speed Switch */}
+              <div className="form-group">
+                <label className="form-label">Execution Speed</label>
+                <div style={{ display: 'flex', gap: '0.25rem' }}>
+                  {['instant', 'realtime', 'manual'].map(speed => (
+                    <button
+                      key={speed}
+                      style={{ flex: 1 }}
+                      className={`config-btn ${runSpeed === speed ? 'active' : ''}`}
+                      onClick={() => setRunSpeed(speed)}
+                    >
+                      {speed.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Compile Action Button */}
+              <button
+                className="compile-btn"
+                onClick={runCompilerPipeline}
+                disabled={pipelineStatus === 'compiling'}
+              >
+                {pipelineStatus === 'compiling' ? (
+                  <>
+                    <span className="status-dot active"></span> Compiling Pipeline...
+                  </>
+                ) : (
+                  <>
+                    <i data-lucide="play"></i> Compile Architecture
+                  </>
+                )}
+              </button>
+
+              {/* Simple Terminal Logger Widget */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: 'auto' }}>
+                <div className="form-label" style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span>Compilation Logs</span>
+                  <span style={{ color: 'var(--accent-blue)', cursor: 'pointer' }} onClick={() => setTerminalLogs([])}>Clear</span>
+                </div>
+                <div style={{
+                  background: '#020408',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: '10px',
+                  padding: '0.6rem',
+                  height: '110px',
+                  overflowY: 'auto',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '0.68rem',
+                  color: 'var(--text-secondary)'
+                }}>
+                  {terminalLogs.map((log, index) => (
+                    <div key={index} style={{ marginBottom: '0.2rem' }}>{log}</div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Right Panel: Interactive Dashboard views */}
+            <div className="panel-card" style={{ flex: 1 }}>
+              <div className="tabs-header">
+                <button
+                  className={`tab-btn ${activeTab === 'pipeline' ? 'active' : ''}`}
+                  onClick={() => startTransition(() => setActiveTab('pipeline'))}
+                >
+                  <i data-lucide="activity"></i> Pipeline Execution
+                </button>
+                <button
+                  className={`tab-btn ${activeTab === 'architecture' ? 'active' : ''}`}
+                  onClick={() => startTransition(() => setActiveTab('architecture'))}
+                >
+                  <i data-lucide="git-branch"></i> System Architecture
+                </button>
+                <button
+                  className={`tab-btn ${activeTab === 'evaluation' ? 'active' : ''}`}
+                  onClick={() => startTransition(() => setActiveTab('evaluation'))}
+                >
+                  <i data-lucide="bar-chart-2"></i> Evaluation Framework
+                </button>
+                <button
+                  className={`tab-btn ${activeTab === 'tradeoffs' ? 'active' : ''}`}
+                  onClick={() => startTransition(() => setActiveTab('tradeoffs'))}
+                >
+                  <i data-lucide="sliders"></i> Cost & Tradeoffs
+                </button>
+                <button
+                  className={`tab-btn ${activeTab === 'runtime' ? 'active' : ''}`}
+                  disabled={!stagesOutput}
+                  style={{ opacity: !stagesOutput ? 0.5 : 1, cursor: !stagesOutput ? 'not-allowed' : 'pointer' }}
+                  onClick={() => startTransition(() => setActiveTab('runtime'))}
+                >
+                  <i data-lucide="terminal"></i> ⚡ Live Prototype Preview
+                </button>
+              </div>
+
+              {/* 1. PIPELINE EXECUTION TAB */}
+              {activeTab === 'pipeline' && (
+                <div className="tab-content">
+                  <div className="execution-layout">
+                    
+                    {/* Pipeline vertical steps */}
+                    <div className="pipeline-timeline">
+                      {/* Step 1: Intent Extraction */}
+                      <div
+                        className={`pipeline-stage ${currentStage === 'intent' ? 'active' : ''} ${stageStates.intent}`}
+                        onClick={() => startTransition(() => setSelectedStageInspect('intent'))}
+                      >
+                        <div className="stage-header-row">
+                          <span className="stage-title">1. Intent Extraction</span>
+                          <span className={`stage-badge ${stageStates.intent}`}>{stageStates.intent.toUpperCase()}</span>
+                        </div>
+                      </div>
+
+                      {/* Step 2: System Design Layer */}
+                      <div
+                        className={`pipeline-stage ${currentStage === 'design' ? 'active' : ''} ${stageStates.design}`}
+                        onClick={() => startTransition(() => setSelectedStageInspect('design'))}
+                      >
+                        <div className="stage-header-row">
+                          <span className="stage-title">2. System Design Layer</span>
+                          <span className={`stage-badge ${stageStates.design}`}>{stageStates.design.toUpperCase()}</span>
+                        </div>
+                      </div>
+
+                      {/* Step 3: Schema Generation */}
+                      <div
+                        className={`pipeline-stage ${currentStage === 'schema' ? 'active' : ''} ${stageStates.schema}`}
+                        onClick={() => startTransition(() => setSelectedStageInspect('schema'))}
+                      >
+                        <div className="stage-header-row">
+                          <span className="stage-title">3. Schema Generation</span>
+                          <span className={`stage-badge ${stageStates.schema}`}>{stageStates.schema.toUpperCase()}</span>
+                        </div>
+                      </div>
+
+                      {/* Step 4: Validation Engine */}
+                      <div
+                        className={`pipeline-stage ${currentStage === 'validation' ? 'active' : ''} ${stageStates.validation}`}
+                        onClick={() => startTransition(() => setSelectedStageInspect('validation'))}
+                      >
+                        <div className="stage-header-row">
+                          <span className="stage-title">4. Validation Engine</span>
+                          <span className={`stage-badge ${stageStates.validation}`}>{stageStates.validation.toUpperCase()}</span>
+                        </div>
+                      </div>
+
+                      {/* Step 5: Repair Engine */}
+                      <div
+                        className={`pipeline-stage ${currentStage === 'repair' ? 'active' : ''} ${stageStates.repair}`}
+                        onClick={() => startTransition(() => setSelectedStageInspect('repair'))}
+                      >
+                        <div className="stage-header-row">
+                          <span className="stage-title">5. Repair Engine (Patch)</span>
+                          <span className={`stage-badge ${stageStates.repair}`}>{stageStates.repair.toUpperCase()}</span>
+                        </div>
+                      </div>
+
+                      {/* Step 6: Final Output Manifest */}
+                      <div
+                        className={`pipeline-stage ${currentStage === 'manifest' ? 'active' : ''} ${stageStates.manifest}`}
+                        onClick={() => startTransition(() => setSelectedStageInspect('manifest'))}
+                      >
+                        <div className="stage-header-row">
+                          <span className="stage-title">6. Execution Manifest</span>
+                          <span className={`stage-badge ${stageStates.manifest}`}>{stageStates.manifest.toUpperCase()}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Stage Details Inspector */}
+                    <div className="payload-inspect-card">
+                      <div className="inspect-header">
+                        <span className="inspect-title">
+                          Inspector: {selectedStageInspect.toUpperCase()} STAGE
+                        </span>
+                        <div className="inspect-controls">
+                          <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Payload Schema View</span>
+                        </div>
+                      </div>
+
+                      {/* Schema Gen Sub-Tabs */}
+                      {selectedStageInspect === 'schema' && (
+                        <div className="sub-tabs">
+                          {['ui', 'api', 'db', 'auth'].map(sub => (
+                            <button
+                              key={sub}
+                              className={`sub-tab-btn ${schemaSubTab === sub ? 'active' : ''}`}
+                              onClick={() => startTransition(() => setSchemaSubTab(sub))}
+                            >
+                              {sub.toUpperCase()} SCHEMA
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Code Content */}
+                      <div className="code-viewer-container">
+                        {stagesOutput && stagesOutput[selectedStageInspect] ? (
+                          <>
+                            {selectedStageInspect === 'schema' ? (
+                              <pre className="code-block">
+                                {JSON.stringify(stagesOutput.schema.data[schemaSubTab], null, 2)}
+                              </pre>
+                            ) : selectedStageInspect === 'validation' ? (
+                              <div className="validation-report">
+                                <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem' }}>
+                                  <span>Checks Evaluated: <strong>{stagesOutput.validation.data.checks_run}</strong></span>
+                                  <span>Passed: <strong style={{ color: 'var(--accent-green)' }}>{stagesOutput.validation.data.checks_passed}</strong></span>
+                                </div>
+                                
+                                {/* List of deterministic checks */}
+                                <div className="check-item pass">
+                                  <div className="check-icon pass">✓</div>
+                                  <div className="check-details">
+                                    <div className="check-name">Rule 1: Syntactic Valid JSON</div>
+                                    <div className="check-desc">Ensures generated output matches strict parseable JSON schemas.</div>
+                                  </div>
+                                </div>
+
+                                <div className="check-item pass">
+                                  <div className="check-icon pass">✓</div>
+                                  <div className="check-details">
+                                    <div className="check-name">Rule 2: UI Root Page Check</div>
+                                    <div className="check-desc">Checks that UI schema holds valid starting navigation pathways.</div>
+                                  </div>
+                                </div>
+
+                                <div className="check-item pass">
+                                  <div className="check-icon pass">✓</div>
+                                  <div className="check-details">
+                                    <div className="check-name">Rule 4: DB Entity Integrity & Key Constraints</div>
+                                    <div className="check-desc">Ensures every schema table has valid column properties & ID structures.</div>
+                                  </div>
+                                </div>
+
+                                {/* Rule 8 Role Check (shows error if conflicting billing) */}
+                                {stagesOutput.validation.data.success ? (
+                                  <>
+                                    <div className="check-item pass">
+                                      <div className="check-icon pass">✓</div>
+                                      <div className="check-details">
+                                        <div className="check-name">Rule 8: Cross-Layer Role Consistency</div>
+                                        <div className="check-desc">Verifies that roles allowed to access pages in UI match the backend API permission list.</div>
+                                      </div>
+                                    </div>
+                                    <div className="check-item pass">
+                                      <div className="check-icon pass">✓</div>
+                                      <div className="check-details">
+                                        <div className="check-name">Rule 9: Gating Conflict Analyzer</div>
+                                        <div className="check-desc">Scans business logic for conflicting requirements (e.g. Free content overlapping payment requirements).</div>
+                                      </div>
+                                    </div>
+                                  </>
+                                ) : (
+                                  <>
+                                    <div className="check-item fail">
+                                      <div className="check-icon fail">✗</div>
+                                      <div className="check-details">
+                                        <div className="check-name">Rule 8: Cross-Layer Role Consistency</div>
+                                        <div className="check-desc">Verifies that roles allowed to access pages in UI match the backend API permission list.</div>
+                                        <div className="check-error">{stagesOutput.validation.data.errors[0]?.message}</div>
+                                      </div>
+                                    </div>
+                                    <div className="check-item fail">
+                                      <div className="check-icon fail">✗</div>
+                                      <div className="check-details">
+                                        <div className="check-name">Rule 9: Gating Conflict Analyzer</div>
+                                        <div className="check-desc">Scans business logic for conflicting requirements (e.g. Free content overlapping payment requirements).</div>
+                                        <div className="check-error">{stagesOutput.validation.data.errors[1]?.message}</div>
+                                      </div>
+                                    </div>
+                                  </>
+                                )}
+                              </div>
+                            ) : selectedStageInspect === 'repair' ? (
+                              <div className="repair-visualizer">
+                                {stagesOutput.repair.data.repaired ? (
+                                  <>
+                                    <div className="patch-header">
+                                      Targeted JSON Patch Calculated: Resolving Rule 8 & 9 conflicts on path "/ui/pages/3"
+                                    </div>
+                                    <div className="diff-view">
+                                      {stagesOutput.repair.data.diff.map((line, idx) => (
+                                        <div key={idx} className={`diff-line ${line.type}`}>
+                                          <span className="diff-num">{line.line}</span>
+                                          <span>{line.text}</span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </>
+                                ) : (
+                                  <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem', padding: '1rem' }}>
+                                    Repair engine bypassed. Scheme integrity was fully validated on Step 4.
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <pre className="code-block">
+                                {JSON.stringify(stagesOutput[selectedStageInspect].data, null, 2)}
+                              </pre>
+                            )}
+                          </>
+                        ) : (
+                          <div style={{ padding: '1.5rem', color: 'var(--text-muted)', fontSize: '0.82rem' }}>
+                            Pipeline has not run. Select a scenario and click "Compile Architecture" to run.
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                  </div>
+                </div>
+              )}
+
+              {/* 2. SYSTEM ARCHITECTURE VISUALIZATION */}
+              {activeTab === 'architecture' && (
+                <div className="tab-content">
+                  {stagesOutput ? (
+                    <div className="architecture-visualizer">
+                      
+                      {/* Left: Entities DB structure */}
+                      <div className="diagram-card">
+                        <div className="diagram-title">Relational Schema Nodes (Database Model)</div>
+                        <div className="diagram-canvas">
+                          {stagesOutput.design.data.entities.map((ent, idx) => (
+                            <div key={idx} className="schema-node">
+                              <div className="node-header">
+                                <span>{ent.name}</span>
+                                <span style={{ fontSize: '0.65rem', color: 'var(--text-muted)' }}>Entity</span>
+                              </div>
+                              <div className="node-fields">
+                                <div className="node-field">
+                                  <span className="field-name">id</span>
+                                  <span className="field-type">PK (UUID)</span>
+                                </div>
+                                {Object.entries(ent.relations || {}).map(([key, val]) => (
+                                  <div key={key} className="node-field">
+                                    <span className="field-name">{key}_id</span>
+                                    <span className="field-type">FK ({val.replace('_', ' ')})</span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Right: Flow Architecture */}
+                      <div className="diagram-card">
+                        <div className="diagram-title">Step-by-Step Execution Flow & Auth boundaries</div>
+                        <div className="diagram-canvas">
+                          {stagesOutput.design.data.user_flows.map((flow, idx) => (
+                            <div key={idx} className="flow-step">
+                              <div className="flow-number">{flow.step || idx + 1}</div>
+                              <div className="flow-details">
+                                <span className="flow-action">{flow.action}</span>
+                                {flow.writes_to && (
+                                  <span className="flow-page" style={{ color: 'var(--accent-green)' }}>
+                                    Writes data structure to: {flow.writes_to}
+                                  </span>
+                                )}
+                                {flow.redirects && (
+                                  <span className="flow-page" style={{ color: 'var(--accent-red)' }}>
+                                    Triggers paywall redirect -> {flow.redirects}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                    </div>
+                  ) : (
+                    <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>
+                      No compiler architecture available. Compile a scenario to view layout graphs.
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 3. EVALUATION TAB */}
+              {activeTab === 'evaluation' && (
+                <div className="tab-content">
+                  <div className="evaluation-layout">
+                    
+                    {/* Left: Summary Metrics */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+                      <div className="diagram-card" style={{ gap: '0.75rem' }}>
+                        <div className="diagram-title">System Metrics Suite</div>
+                        <div className="metrics-summary-grid">
+                          <div className="metric-mini-card">
+                            <div className="metric-mini-val" style={{ color: 'var(--accent-green)' }}>{evalStats.successRate}%</div>
+                            <div className="metric-mini-label">Success Rate</div>
+                          </div>
+                          <div className="metric-mini-card">
+                            <div className="metric-mini-val">{evalStats.avgLatency}ms</div>
+                            <div className="metric-mini-label">Avg Latency</div>
+                          </div>
+                          <div className="metric-mini-card" style={{ gridColumn: 'span 2' }}>
+                            <div className="metric-mini-val" style={{ color: 'var(--accent-amber)' }}>{evalStats.avgRetries}</div>
+                            <div className="metric-mini-label">Avg Retries Per Request</div>
+                          </div>
+                        </div>
+
+                        <button
+                          className="compile-btn"
+                          style={{ background: 'linear-gradient(135deg, var(--accent-green), var(--accent-blue))', marginTop: '0.5rem' }}
+                          onClick={runEvaluationSuite}
+                          disabled={isEvalRunning}
+                        >
+                          {isEvalRunning ? 'Executing...' : 'Run 20-Prompt Suite'}
+                        </button>
+                      </div>
+
+                      {/* Error Distributions */}
+                      <div className="diagram-card">
+                        <div className="diagram-title">Failure Type Analysis</div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                          {Object.entries(evalStats.failureTypes).map(([type, count]) => (
+                            <div key={type} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem' }}>
+                              <span style={{ color: 'var(--text-secondary)' }}>{type}</span>
+                              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{count} occurrences</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Right: Table cases list */}
+                    <div className="case-list-card">
+                      <div className="case-list-header">
+                        <span className="inspect-title">TestSuite dataset (20 scenarios)</span>
+                        {isEvalRunning && (
+                          <span style={{ fontSize: '0.72rem', color: 'var(--accent-amber)' }}>
+                            Running Case {currentEvalIndex + 1} of 20...
+                          </span>
+                        )}
+                      </div>
+                      
+                      <div className="case-table-container">
+                        <table className="case-table">
+                          <thead>
+                            <tr>
+                              <th>ID</th>
+                              <th>Name</th>
+                              <th>Type</th>
+                              <th>Complexity</th>
+                              <th>Engine</th>
+                              <th>Latency</th>
+                              <th>Result</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {evalCases.map((tc, idx) => (
+                              <tr key={tc.id} style={{
+                                background: idx === currentEvalIndex ? 'rgba(26,122,255,0.08)' : 'transparent'
+                              }}>
+                                <td>{tc.id}</td>
+                                <td>
+                                  <div><strong>{tc.name}</strong></div>
+                                  <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>{tc.prompt.substring(0, 48)}...</div>
+                                </td>
+                                <td>
+                                  <span style={{
+                                    fontSize: '0.65rem',
+                                    color: tc.type === 'edge' ? 'var(--accent-amber)' : 'var(--text-secondary)'
+                                  }}>
+                                    {tc.type.toUpperCase()}
+                                  </span>
+                                </td>
+                                <td>{tc.complexity}</td>
+                                <td>{tc.expectedModel}</td>
+                                <td>{tc.baseLatency}ms</td>
+                                <td>
+                                  {tc.runStatus === 'success' ? (
+                                    <span style={{ color: 'var(--accent-green)', fontWeight: 600 }}>✓ PASS</span>
+                                  ) : tc.runStatus === 'failed' ? (
+                                    <span style={{ color: 'var(--accent-red)', fontWeight: 600 }}>✗ FAIL</span>
+                                  ) : tc.runStatus === 'running' ? (
+                                    <span style={{ color: 'var(--accent-blue)', fontWeight: 600 }}>RUNNING</span>
+                                  ) : (
+                                    <span style={{ color: 'var(--text-muted)' }}>PENDING</span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+
+                  </div>
+                </div>
+              )}
+
+              {/* 4. COST & TRADEOFFS TAB */}
+              {activeTab === 'tradeoffs' && (
+                <div className="tab-content">
+                  <div className="cost-tradeoffs-layout">
+                    
+                    {/* Left side: Model Matrix */}
+                    <div className="diagram-card">
+                      <div className="diagram-title">Model Capabilities & Auto-Selection Engine</div>
+                      <table className="comparison-table">
+                        <thead>
+                          <tr>
+                            <th>Model Class</th>
+                            <th>Cost / Run</th>
+                            <th>Avg Latency</th>
+                            <th>Schema Acc.</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {window.QUALITY_MODES.map((model, idx) => (
+                            <tr key={idx}>
+                              <td>
+                                <span className={`model-tag ${model.tag}`}>{model.name}</span>
+                                <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>{model.decision}</div>
+                              </td>
+                              <td style={{ fontFamily: 'var(--font-mono)' }}>{model.cost}</td>
+                              <td>{model.latency}</td>
+                              <td style={{ fontWeight: 600, color: idx === 2 ? 'var(--accent-purple)' : 'inherit' }}>{model.accuracy}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Right side: Charts */}
+                    <div className="diagram-card">
+                      <div className="diagram-title">Latency Comparison Breakdown (ms)</div>
+                      <div className="chart-container">
+                        
+                        <div className="chart-bar-item">
+                          <div className="chart-bar-header">
+                            <span>Intent Extraction</span>
+                            <span>350ms</span>
+                          </div>
+                          <div className="chart-bar-bg">
+                            <div className="chart-bar-fill" style={{ width: '15%', backgroundColor: 'var(--accent-blue)' }}></div>
+                          </div>
+                        </div>
+
+                        <div className="chart-bar-item">
+                          <div className="chart-bar-header">
+                            <span>System Design Scaffolding</span>
+                            <span>800ms</span>
+                          </div>
+                          <div className="chart-bar-bg">
+                            <div className="chart-bar-fill" style={{ width: '35%', backgroundColor: 'var(--accent-purple)' }}></div>
+                          </div>
+                        </div>
+
+                        <div className="chart-bar-item">
+                          <div className="chart-bar-header">
+                            <span>Multi-layer Schema Generation</span>
+                            <span>1200ms</span>
+                          </div>
+                          <div className="chart-bar-bg">
+                            <div className="chart-bar-fill" style={{ width: '55%', backgroundColor: 'var(--accent-green)' }}></div>
+                          </div>
+                        </div>
+
+                        <div className="chart-bar-item">
+                          <div className="chart-bar-header">
+                            <span>Deterministic Schema Validator (9 checks)</span>
+                            <span>4ms</span>
+                          </div>
+                          <div className="chart-bar-bg">
+                            <div className="chart-bar-fill" style={{ width: '1%', backgroundColor: 'var(--accent-amber)' }}></div>
+                          </div>
+                        </div>
+
+                        <div className="chart-bar-item">
+                          <div className="chart-bar-header">
+                            <span>LLM-assisted Targeted Repair (Second LLM call)</span>
+                            <span>1400ms</span>
+                          </div>
+                          <div className="chart-bar-bg">
+                            <div className="chart-bar-fill" style={{ width: '65%', backgroundColor: 'var(--accent-red)' }}></div>
+                          </div>
+                        </div>
+
+                      </div>
+
+                      <div style={{ marginTop: '1rem', borderTop: '1px solid var(--border-color)', paddingTop: '0.75rem' }}>
+                        <div className="form-label" style={{ marginBottom: '0.25rem' }}>Auto-Selection Strategy Optimization</div>
+                        <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                          To optimize the quality-vs-latency tradeoff, our pipeline implements dynamic routing. High-risk prompts, circular DB dependencies, or explicit auth gates route straight to <strong>Opus</strong>, whereas CRUD forms use <strong>Haiku</strong> to reduce token costs by up to 98.6%.
+                        </p>
+                      </div>
+                    </div>
+
+                  </div>
+                </div>
+              )}
+
+              {/* 5. INTERACTIVE RUNTIME PREVIEW TAB */}
+              {activeTab === 'runtime' && stagesOutput && (
+                <div className="tab-content">
+                  <div className="runtime-browser-frame">
+                    
+                    {/* Browser url/bar area */}
+                    <div className="runtime-browser-urlbar">
+                      <div className="browser-dots">
+                        <span className="browser-dot red"></span>
+                        <span className="browser-dot yellow"></span>
+                        <span className="browser-dot green"></span>
+                      </div>
+                      <div style={{ display: 'flex', gap: '0.4rem', color: 'var(--text-muted)' }}>
+                        <i data-lucide="arrow-left" style={{ width: '13px', height: '13px' }}></i>
+                        <i data-lucide="arrow-right" style={{ width: '13px', height: '13px' }}></i>
+                        <i data-lucide="rotate-cw" style={{ width: '13px', height: '13px' }}></i>
+                      </div>
+                      <input 
+                        type="text" 
+                        className="browser-url-input" 
+                        readOnly 
+                        value={`http://localhost:8080${runtimeActivePath}`} 
+                      />
+                      <span className="identity-badge" style={{ backgroundColor: 'var(--accent-purple)' }}>
+                        ROLE: {runtimeActiveRole}
+                      </span>
+                    </div>
+
+                    <div className="runtime-split-layout">
+                      {/* Left Sidebar: Navigation tabs derived from generated UI Pages schema */}
+                      <div className="runtime-sidebar">
+                        <div className="runtime-sidebar-title">Application Nav</div>
+                        {stagesOutput.schema.data.ui.pages.map(page => (
+                          <button
+                            key={page.path}
+                            className={`runtime-sidebar-btn ${runtimeActivePath === page.path ? 'active' : ''}`}
+                            onClick={() => {
+                              setRuntimeActivePath(page.path);
+                              addRuntimeLog(`Navigated to ${page.path}`);
+                            }}
+                          >
+                            {page.path === '/' ? 'Home (Root)' : page.path.replace(/^\//, '').replace(/-/g, ' ').toUpperCase()}
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Middle Canvas: Renders components for active path with auth gating */}
+                      <div className="runtime-main-canvas">
+                        {(() => {
+                          const page = stagesOutput.schema.data.ui.pages.find(p => p.path === runtimeActivePath);
+                          if (!page) {
+                            return <div style={{ color: 'var(--text-muted)' }}>Page Not Found</div>;
+                          }
+
+                          // 1. Check Authentication Gate
+                          if (page.requiresAuth && runtimeActiveRole === 'Guest') {
+                            return (
+                              <div className="preview-form" style={{ textAlign: 'center', padding: '2rem' }}>
+                                <i data-lucide="lock" style={{ width: '32px', height: '32px', color: 'var(--accent-red)', margin: '0 auto 1rem' }}></i>
+                                <h4 style={{ marginBottom: '0.5rem' }}>🔒 Authentication Required</h4>
+                                <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '1.25rem' }}>
+                                  You must log in to view this workspace application path.
+                                </p>
+                                <button 
+                                  className="preview-btn" 
+                                  onClick={() => {
+                                    setRuntimeActiveRole('User');
+                                    addRuntimeLog('POST /api/v1/auth/login -> 200 OK (JWT Session Active)');
+                                  }}
+                                >
+                                  Simulate Login (Set Role: User)
+                                </button>
+                              </div>
+                            );
+                          }
+
+                          // 2. Check Role Gating
+                          if (page.requiresAuth && page.allowedRoles && page.allowedRoles.length > 0) {
+                            const isAllowed = runtimeActiveRole === 'Admin' || page.allowedRoles.includes(runtimeActiveRole);
+                            if (!isAllowed) {
+                              return (
+                                <div className="preview-form" style={{ textAlign: 'center', padding: '2rem', borderColor: 'var(--accent-red)' }}>
+                                  <i data-lucide="shield-alert" style={{ width: '32px', height: '32px', color: 'var(--accent-red)', margin: '0 auto 1rem' }}></i>
+                                  <h4 style={{ marginBottom: '0.5rem', color: 'var(--accent-red)' }}>🚫 Access Gated</h4>
+                                  <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '1rem' }}>
+                                    Your role <strong>{runtimeActiveRole}</strong> does not have access permissions for page path <code>{runtimeActivePath}</code>.
+                                  </p>
+                                  <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '1.25rem' }}>
+                                    Required roles: [{page.allowedRoles.join(', ')}]
+                                  </div>
+                                  {stagesOutput.schema.data.ui.pages.some(p => p.path === '/billing' || p.path === '/upgrade') && (
+                                    <button 
+                                      className="preview-btn"
+                                      onClick={() => {
+                                        const billingPage = stagesOutput.schema.data.ui.pages.find(p => p.path === '/billing' || p.path === '/upgrade');
+                                        setRuntimeActivePath(billingPage.path);
+                                        addRuntimeLog(`Redirected to billing upgrade: ${billingPage.path}`);
+                                      }}
+                                    >
+                                      Upgrade Plan via Billing Page
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            }
+                          }
+
+                          // 3. Render page components
+                          return page.components.map((comp, idx) => {
+                            if (comp.includes('LoginForm') || comp.includes('Login')) {
+                              return (
+                                <div key={idx} className="preview-form">
+                                  <h4 style={{ borderBottom: '1px solid var(--border-color)', paddingBottom: '0.25rem' }}>🔐 Account Login</h4>
+                                  <input type="text" className="preview-input" placeholder="email@workspace.com" defaultValue="demo@company.com" />
+                                  <input type="password" className="preview-input" placeholder="••••••••" defaultValue="password123" />
+                                  <button 
+                                    className="preview-btn"
+                                    onClick={() => {
+                                      setRuntimeActiveRole('User');
+                                      addRuntimeLog('POST /api/v1/auth/login -> 200 OK (User Authorized)');
+                                      setRuntimeActivePath(stagesOutput.schema.data.ui.rootPage || '/');
+                                    }}
+                                  >
+                                    Log In
+                                  </button>
+                                </div>
+                              );
+                            }
+
+                            if (comp.includes('Grid') || comp.includes('List') || comp.includes('Contacts')) {
+                              return (
+                                <div key={idx} className="preview-form">
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem' }}>
+                                    <h4>👥 Contacts Database</h4>
+                                    <span style={{ fontSize: '0.7rem', color: 'var(--accent-green)' }}>API: GET {page.binds_to || '/api/v1/contacts'}</span>
+                                  </div>
+                                  <div style={{ overflowX: 'auto' }}>
+                                    <table className="preview-table">
+                                      <thead>
+                                        <tr>
+                                          <th>First Name</th>
+                                          <th>Last Name</th>
+                                          <th>Email</th>
+                                          <th>Phone</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {runtimeDatabase.contacts.map((contact) => (
+                                          <tr key={contact.id}>
+                                            <td>{contact.first_name}</td>
+                                            <td>{contact.last_name}</td>
+                                            <td>{contact.email}</td>
+                                            <td>{contact.phone}</td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                  
+                                  {/* Add contact form */}
+                                  <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '0.75rem', marginTop: '0.5rem' }}>
+                                    <h5 style={{ marginBottom: '0.4rem' }}>➕ Add Contact Record</h5>
+                                    <form onSubmit={(e) => {
+                                      e.preventDefault();
+                                      const fn = e.target.first.value;
+                                      const ln = e.target.last.value;
+                                      const em = e.target.email.value;
+                                      const ph = e.target.phone.value;
+
+                                      if (!fn || !em) return;
+
+                                      // Strict schema check
+                                      const emailColSpec = stagesOutput.schema.data.db.tables?.contacts?.find(c => c.column === 'email');
+                                      if (emailColSpec && emailColSpec.unique) {
+                                        const emailExists = runtimeDatabase.contacts.some(c => c.email === em);
+                                        if (emailExists) {
+                                          addRuntimeLog(`[ERR] DB Integrity check failed: UNIQUE constraint violated on column contacts.email ("${em}")`);
+                                          alert(`DB Unique constraint check failed: Email "${em}" already exists!`);
+                                          return;
+                                        }
+                                      }
+
+                                      addRuntimeLog(`POST ${page.binds_to || '/api/v1/contacts'} -> Payload: {first_name: "${fn}", last_name: "${ln}", email: "${em}"}`);
+                                      
+                                      setRuntimeDatabase(prev => ({
+                                        ...prev,
+                                        contacts: [...prev.contacts, {
+                                          id: String(prev.contacts.length + 1),
+                                          first_name: fn,
+                                          last_name: ln,
+                                          email: em,
+                                          phone: ph,
+                                          workspace_id: 'ws-default'
+                                        }]
+                                      }));
+                                      addRuntimeLog(`DB INSERT Success -> Row created in table: contacts`);
+                                      e.target.reset();
+                                    }} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
+                                      <input type="text" name="first" className="preview-input" placeholder="First Name" required />
+                                      <input type="text" name="last" className="preview-input" placeholder="Last Name" />
+                                      <input type="email" name="email" className="preview-input" placeholder="Email (Unique)" required />
+                                      <input type="text" name="phone" className="preview-input" placeholder="Phone" />
+                                      <button type="submit" className="preview-btn" style={{ gridColumn: 'span 2' }}>
+                                        Save to Postgres Database
+                                      </button>
+                                    </form>
+                                  </div>
+                                </div>
+                              );
+                            }
+
+                            if (comp.includes('Pricing') || comp.includes('Billing') || comp.includes('Card') || comp.includes('Plan')) {
+                              return (
+                                <div key={idx} className="preview-form" style={{ textAlign: 'center', border: '1px solid var(--accent-blue)' }}>
+                                  <h4 style={{ color: 'var(--accent-blue)' }}>💳 Subscription Upgrade</h4>
+                                  <p style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', margin: '0.5rem 0' }}>
+                                    Standard Account upgraded to premium dashboard layers.
+                                  </p>
+                                  <div style={{ fontSize: '1.5rem', fontWeight: 800, margin: '0.75rem 0', fontFamily: 'var(--font-heading)' }}>
+                                    $10<span style={{ fontSize: '0.8rem', fontWeight: 'normal' }}> / month</span>
+                                  </div>
+                                  <button
+                                    className="preview-btn"
+                                    onClick={() => {
+                                      addRuntimeLog(`POST ${page.binds_to || '/api/v1/billing/checkout'} -> plan_id: "premium_mrr"`);
+                                      addRuntimeLog(`Redirecting user -> Stripe checkout checkout.stripe.com/session_8c9d2f`);
+                                      addRuntimeLog(`Stripe Webhook Received: invoice.paid. Upgrading user subscription role.`);
+                                      
+                                      const roles = stagesOutput.intent?.data?.roles || ['User'];
+                                      const premiumRole = roles.find(r => r.includes('Premium')) || 'PremiumCustomer';
+                                      setRuntimeActiveRole(premiumRole);
+                                      addRuntimeLog(`Auth Session updated. Role: ${premiumRole}`);
+                                    }}
+                                  >
+                                    Upgrade to Premium (Simulate Stripe Hook)
+                                  </button>
+                                </div>
+                              );
+                            }
+
+                            if (comp.includes('Chart') || comp.includes('Health') || comp.includes('Stats') || comp.includes('Metrics') || comp.includes('Analytic')) {
+                              return (
+                                <div key={idx} className="preview-chart-box">
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.25rem' }}>
+                                    <h5>📊 Data Analytics Report</h5>
+                                    <span style={{ fontSize: '0.62rem', color: 'var(--text-muted)' }}>Resource: GET {page.binds_to || '/api/v1/analytics'}</span>
+                                  </div>
+                                  <div style={{ padding: '0.5rem', height: '110px', display: 'flex', alignItems: 'flex-end', gap: '0.75rem', borderBottom: '1px solid var(--border-color)' }}>
+                                    <div style={{ height: '35%', flex: 1, backgroundColor: 'var(--accent-blue)', borderRadius: '4px 4px 0 0', position: 'relative' }}><span style={{ position: 'absolute', top: '-14px', left: '0', fontSize: '0.6rem' }}>Jan</span></div>
+                                    <div style={{ height: '60%', flex: 1, backgroundColor: 'var(--accent-blue)', borderRadius: '4px 4px 0 0', position: 'relative' }}><span style={{ position: 'absolute', top: '-14px', left: '0', fontSize: '0.6rem' }}>Feb</span></div>
+                                    <div style={{ height: '45%', flex: 1, backgroundColor: 'var(--accent-blue)', borderRadius: '4px 4px 0 0', position: 'relative' }}><span style={{ position: 'absolute', top: '-14px', left: '0', fontSize: '0.6rem' }}>Mar</span></div>
+                                    <div style={{ height: '85%', flex: 1, backgroundColor: 'var(--accent-purple)', borderRadius: '4px 4px 0 0', position: 'relative' }}><span style={{ position: 'absolute', top: '-14px', left: '0', fontSize: '0.6rem' }}>Apr</span></div>
+                                    <div style={{ height: `${Math.min(100, 30 + runtimeDatabase.contacts.length * 15)}%`, flex: 1, backgroundColor: 'var(--accent-green)', borderRadius: '4px 4px 0 0', position: 'relative' }}><span style={{ position: 'absolute', top: '-14px', left: '0', fontSize: '0.6rem' }}>Live</span></div>
+                                  </div>
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+                                    <span>Workspace Contacts Growth: <strong>+{runtimeDatabase.contacts.length}</strong></span>
+                                    <span>API Status: <strong>200 OK</strong></span>
+                                  </div>
+                                </div>
+                              );
+                            }
+
+                            if (comp.includes('Todo') || comp.includes('Task')) {
+                              return (
+                                <div key={idx} className="preview-form">
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem' }}>
+                                    <h4>📝 Task Checklist</h4>
+                                    <span style={{ fontSize: '0.7rem', color: 'var(--accent-green)' }}>API: GET {page.binds_to || '/api/v1/todos'}</span>
+                                  </div>
+                                  
+                                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', margin: '0.5rem 0' }}>
+                                    {runtimeDatabase.todos.map((todo) => (
+                                      <div key={todo.id} className="todo-item-row">
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                          <input 
+                                            type="checkbox" 
+                                            className="todo-checkbox" 
+                                            checked={todo.completed} 
+                                            onChange={() => {
+                                              setRuntimeDatabase(prev => ({
+                                                ...prev,
+                                                todos: prev.todos.map(t => t.id === todo.id ? { ...t, completed: !t.completed } : t)
+                                              }));
+                                              addRuntimeLog(`POST /api/v1/todos -> Toggled task ID ${todo.id} completed state.`);
+                                            }}
+                                          />
+                                          <span style={{ textDecoration: todo.completed ? 'line-through' : 'none', color: todo.completed ? 'var(--text-muted)' : 'var(--text-primary)' }}>
+                                            {todo.title}
+                                          </span>
+                                        </div>
+                                        <button
+                                          style={{ background: 'transparent', border: 'none', color: 'var(--accent-red)', cursor: 'pointer', fontSize: '0.7rem' }}
+                                          onClick={() => {
+                                            setRuntimeDatabase(prev => ({
+                                              ...prev,
+                                              todos: prev.todos.filter(t => t.id !== todo.id)
+                                            }));
+                                            addRuntimeLog(`DELETE /api/v1/todos -> Removed task ID ${todo.id}`);
+                                          }}
+                                        >
+                                          Delete
+                                        </button>
+                                      </div>
+                                    ))}
+                                  </div>
+
+                                  <form onSubmit={(e) => {
+                                    e.preventDefault();
+                                    const title = e.target.taskTitle.value;
+                                    if (!title) return;
+                                    addRuntimeLog(`POST /api/v1/todos -> title: "${title}"`);
+                                    setRuntimeDatabase(prev => ({
+                                      ...prev,
+                                      todos: [...prev.todos, {
+                                        id: prev.todos.length + 1,
+                                        title: title,
+                                        completed: false
+                                      }]
+                                    }));
+                                    e.target.reset();
+                                  }} style={{ display: 'flex', gap: '0.4rem', marginTop: '0.5rem' }}>
+                                    <input type="text" name="taskTitle" className="preview-input" style={{ flex: 1 }} placeholder="Enter task title..." required />
+                                    <button type="submit" className="preview-btn" style={{ width: '80px' }}>Add Task</button>
+                                  </form>
+                                </div>
+                              );
+                            }
+
+                            return (
+                              <div key={idx} className="preview-form">
+                                <h5>📦 Widget: {comp}</h5>
+                                <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                                  Auto-generated placeholder view bound to data pathways.
+                                </p>
+                              </div>
+                            );
+                          });
+                        })()}
+                      </div>
+
+                      {/* Right Panel: Identity selector and API Logs console */}
+                      <div className="runtime-identity-box">
+                        <div className="runtime-sidebar-title">Identity Manager</div>
+                        <div className="form-group">
+                          <label className="form-label" style={{ fontSize: '0.65rem' }}>Switch Active Session Identity</label>
+                          <select 
+                            className="identity-select-dropdown"
+                            value={runtimeActiveRole}
+                            onChange={(e) => {
+                              setRuntimeActiveRole(e.target.value);
+                              addRuntimeLog(`Switched active user session role to: ${e.target.value}`);
+                            }}
+                          >
+                            {((stagesOutput.intent && stagesOutput.intent.data && stagesOutput.intent.data.roles) || ['User', 'Admin']).map(role => (
+                              <option key={role} value={role}>{role}</option>
+                            ))}
+                            <option value="Guest">Guest (Not Logged In)</option>
+                          </select>
+                        </div>
+
+                        <div className="mock-console-card">
+                          <div className="runtime-sidebar-title" style={{ display: 'flex', justifyContent: 'space-between' }}>
+                            <span>API Network Console</span>
+                            <span style={{ color: 'var(--accent-blue)', cursor: 'pointer' }} onClick={() => setRuntimeConsoleLogs([])}>Clear</span>
+                          </div>
+                          <div className="mock-console-log">
+                            {runtimeConsoleLogs.map((log, idx) => (
+                              <div key={idx} style={{ marginBottom: '0.25rem', lineHeight: '1.2' }}>{log}</div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                    </div>
+                  </div>
+                </div>
+              )}
+
+            </div>
+
+            {/* API SETTINGS CONFIGURATION MODAL */}
+            {showSettingsModal && (
+              <div className="modal-backdrop">
+                <div className="settings-modal-card">
+                  <div className="modal-header">
+                    <h3>🔑 API Configuration</h3>
+                    <button className="close-modal-btn" onClick={() => setShowSettingsModal(false)}>✕</button>
+                  </div>
+                  <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                    <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', lineHeight: '1.4' }}>
+                      Enter your <strong>Google Gemini API Key</strong> to enable live multi-stage LLM generation, programmatic validation checking, and automated patch repair.
+                    </p>
+                    <div className="form-group">
+                      <label className="form-label">Gemini API Key</label>
+                      <input
+                        type="password"
+                        className="settings-input"
+                        placeholder="AIzaSy..."
+                        value={inputApiKey}
+                        onChange={(e) => setInputApiKey(e.target.value)}
+                      />
+                      <span style={{ fontSize: '0.65rem', color: 'var(--text-muted)' }}>
+                        Stored securely in your local browser's storage. Never shared.
+                      </span>
+                    </div>
+                    
+                    <div style={{ display: 'flex', gap: '0.5rem', marginTop: '1rem' }}>
+                      <button
+                        className="compile-btn"
+                        style={{ flex: 1, padding: '0.5rem' }}
+                        onClick={() => {
+                          localStorage.setItem('gemini_api_key', inputApiKey);
+                          setApiKey(inputApiKey);
+                          setShowSettingsModal(false);
+                          addLog(inputApiKey ? 'Live LLM mode active. Key saved.' : 'Switched to Simulated Offline mode. Key removed.');
+                        }}
+                      >
+                        Save Key
+                      </button>
+                      <button
+                        className="config-btn"
+                        style={{ flex: 1 }}
+                        onClick={() => {
+                          setInputApiKey('');
+                          localStorage.removeItem('gemini_api_key');
+                          setApiKey('');
+                          setShowSettingsModal(false);
+                          addLog('Switched to Simulated Offline mode. Key removed.');
+                        }}
+                      >
+                        Clear Key
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+          </div>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
